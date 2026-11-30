@@ -13,8 +13,8 @@ Python, Tkinter, SQLite, in under 1 GB of RAM.
 ```
 ● ONLINE  Internet (1.1.1.1)                  ● SURVEY Pump room 42s  3m  16:43:49
 ┌── PI HEALTH ────── OK ─┬── LATENCY ──────── OK ─┬── CELLULAR ─────────────── OK ─┐
-│ pi@raspberrypi Ethernet│ 38.8 ms      Internet  │ Good                       LTE │
-│ 192.168.1.50           │ avg 41.1 p95 62.7 …    │ Telstra                        │
+│ user@hostname  Ethernet│ 38.8 ms      Internet  │ Good                       LTE │
+│ 192.168.X.X            │ avg 41.1 p95 62.7 …    │ Telstra                        │
 │ 52 °C        up 3d 4h  │ ╭─╮                    │ RSSI       -67 dBm  Good       │
 │ power OK · SD OK       │ ─╯ ╰──────────         │ RSRP       -89 dBm  Good       │
 │ cpu      ██░░░░   12%  │   ▮  ▮▮      ▮ (loss)  │ RSRQ       -11 dB   Good       │
@@ -342,7 +342,7 @@ netmon/
     dns.py         timed lookup through the system resolver
     cellular.py    the RUT200's signal, via gsmctl over SSH
     web.py         HTTP and HTTPS checks
-    system.py      Pi temperature, under-voltage, throttling, CPU
+    system.py      Pi temperature, under-voltage, throttling, CPU, RAM utilisation, SD card wear estimate and state change to Read-Only
     bandwidth.py   capacity (speedtest / iperf3), in a worker thread
   ui/
     theme.py       dark palette, status levels, fonts
