@@ -58,6 +58,35 @@ class DnsCfg:
 
 
 @dataclass
+class CellularCfg:
+    enabled: bool = True
+    host: str = "auto"          # "auto" -> the default gateway, which is the RUT200
+    port: int = 22
+    user: str = "root"
+    # Kept out of the repository: a file only this user can read.
+    password_file: str = "~/.config/netmon/rut200-password"
+    interval: float = 10.0
+    timeout: float = 15.0
+
+
+@dataclass
+class WebTargetCfg:
+    name: str = "HTTPS"
+    url: str = ""
+
+
+@dataclass
+class WebCfg:
+    enabled: bool = True
+    interval: float = 30.0
+    timeout: float = 10.0
+    targets: list = field(default_factory=lambda: [
+        WebTargetCfg(name="HTTP", url="http://connectivitycheck.gstatic.com/generate_204"),
+        WebTargetCfg(name="HTTPS", url="https://www.gstatic.com/generate_204"),
+    ])
+
+
+@dataclass
 class SystemCfg:
     interval: float = 10.0
     sd_rated_cycles: int = 500
@@ -68,6 +97,8 @@ class BandwidthCfg:
     enabled: bool = True
     method: str = "speedtest"   # speedtest | iperf3 | none
     interval: float = 86400.0
+    # Off: a capacity test over a SIM uses real data. Run one from the menu instead.
+    scheduled: bool = False
     run_at_start: bool = False
     threads: int = 2
     iperf3_server: str = ""
@@ -81,6 +112,8 @@ class ProbesCfg:
     iface: IfaceCfg = field(default_factory=IfaceCfg)
     tcp: TcpCfg = field(default_factory=TcpCfg)
     dns: DnsCfg = field(default_factory=DnsCfg)
+    cellular: CellularCfg = field(default_factory=CellularCfg)
+    web: WebCfg = field(default_factory=WebCfg)
     system: SystemCfg = field(default_factory=SystemCfg)
     bandwidth: BandwidthCfg = field(default_factory=BandwidthCfg)
 
@@ -104,7 +137,12 @@ class UiCfg:
     hide_cursor: bool = True
     window_seconds: int = 180
     windows: list = field(default_factory=lambda: [60, 180, 600, 1800])
-    link_capacity_mbps: float = 100.0
+
+
+@dataclass
+class SurveyCfg:
+    seconds: int = 60
+    csv_path: str = "~/netmon-surveys.csv"
 
 
 @dataclass
@@ -119,8 +157,6 @@ class Thresholds:
     tcp_crit_ms: float = 500.0
     err_warn_rate: float = 1.0
     err_crit_rate: float = 10.0
-    util_warn_pct: float = 70.0
-    util_crit_pct: float = 90.0
     avail_warn_pct: float = 99.5
     avail_crit_pct: float = 99.0
     signal_warn_dbm: float = -70.0
@@ -133,6 +169,13 @@ class Thresholds:
     sd_used_crit_pct: float = 95.0
     sd_wear_warn_pct: float = 70.0
     sd_wear_crit_pct: float = 90.0
+    web_warn_ms: float = 1000.0
+    web_crit_ms: float = 3000.0
+    # Cellular: the lowest Excellent, Good and Fair readings; below the last is Poor.
+    rssi_bands: list = field(default_factory=lambda: [-65.0, -75.0, -85.0])
+    rsrp_bands: list = field(default_factory=lambda: [-80.0, -90.0, -100.0])
+    rsrq_bands: list = field(default_factory=lambda: [-10.0, -15.0, -20.0])
+    sinr_bands: list = field(default_factory=lambda: [20.0, 13.0, 0.0])
 
 
 @dataclass
@@ -145,6 +188,7 @@ class Config:
     probes: ProbesCfg = field(default_factory=ProbesCfg)
     ui: UiCfg = field(default_factory=UiCfg)
     thresholds: Thresholds = field(default_factory=Thresholds)
+    survey: SurveyCfg = field(default_factory=SurveyCfg)
     source_path: str = ""
 
     # -- derived helpers ---------------------------------------------------- #
@@ -254,7 +298,7 @@ def load_config(explicit: str | None = None) -> Config:
         return Config()
 
     for key in raw:
-        if key not in {"general", "targets", "probes", "ui", "thresholds"}:
+        if key not in {"general", "targets", "probes", "ui", "thresholds", "survey"}:
             log.warning("config: ignoring unknown top-level section %r", key)
 
     probes_raw = raw.get("probes") or {}
@@ -263,11 +307,14 @@ def load_config(explicit: str | None = None) -> Config:
         iface=_section(IfaceCfg, probes_raw.get("iface"), "probes.iface."),
         tcp=_section(TcpCfg, probes_raw.get("tcp"), "probes.tcp."),
         dns=_section(DnsCfg, probes_raw.get("dns"), "probes.dns."),
+        cellular=_section(CellularCfg, probes_raw.get("cellular"), "probes.cellular."),
+        web=_section(WebCfg, probes_raw.get("web"), "probes.web."),
         system=_section(SystemCfg, probes_raw.get("system"), "probes.system."),
         bandwidth=_section(BandwidthCfg, probes_raw.get("bandwidth"), "probes.bandwidth."),
     )
     for key in probes_raw:
-        if key not in {"ping", "iface", "tcp", "dns", "system", "bandwidth"}:
+        if key not in {"ping", "iface", "tcp", "dns", "cellular", "web", "system",
+                       "bandwidth"}:
             log.warning("config: ignoring unknown probe %r", key)
 
     cfg = Config(
@@ -276,6 +323,7 @@ def load_config(explicit: str | None = None) -> Config:
         probes=probes,
         ui=_section(UiCfg, raw.get("ui"), "ui."),
         thresholds=_section(Thresholds, raw.get("thresholds"), "thresholds."),
+        survey=_section(SurveyCfg, raw.get("survey"), "survey."),
         source_path=str(path),
     )
 
@@ -285,6 +333,22 @@ def load_config(explicit: str | None = None) -> Config:
     cfg.probes.iface.interval = max(0.25, float(cfg.probes.iface.interval))
     cfg.probes.tcp.interval = max(1.0, float(cfg.probes.tcp.interval))
     cfg.probes.dns.interval = max(5.0, float(cfg.probes.dns.interval))
+    cfg.probes.cellular.interval = max(2.0, float(cfg.probes.cellular.interval))
+    cfg.probes.web.interval = max(5.0, float(cfg.probes.web.interval))
+    web_targets = []
+    for i, t in enumerate(cfg.probes.web.targets or []):
+        t = t if isinstance(t, WebTargetCfg) else _section(WebTargetCfg, t, f"probes.web.targets[{i}].")
+        if t.url:
+            web_targets.append(t)
+    cfg.probes.web.targets = web_targets
+    for name in ("rssi_bands", "rsrp_bands", "rsrq_bands", "sinr_bands"):
+        bands = getattr(cfg.thresholds, name)
+        if not isinstance(bands, list) or len(bands) != 3:
+            log.warning("config: thresholds.%s needs three numbers - using defaults", name)
+            setattr(cfg.thresholds, name, getattr(Thresholds(), name))
+        else:
+            setattr(cfg.thresholds, name, sorted((float(b) for b in bands), reverse=True))
+    cfg.survey.seconds = max(10, int(cfg.survey.seconds))
     cfg.probes.system.interval = max(1.0, float(cfg.probes.system.interval))
     cfg.probes.system.sd_rated_cycles = max(1, int(cfg.probes.system.sd_rated_cycles))
     cfg.probes.bandwidth.interval = max(60.0, float(cfg.probes.bandwidth.interval))

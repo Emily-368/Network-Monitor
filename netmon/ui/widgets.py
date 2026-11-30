@@ -537,6 +537,38 @@ class CapacityMeter(tk.Canvas):
                 self.itemconfigure(item["value"], text=text)
 
 
+class SignalTable(tk.Frame):
+    """Cellular readings: the metric, its value, and a quality word in its colour.
+
+    The word is what matters when placing a gateway, and it never relies on
+    colour alone.
+    """
+
+    ROWS = (("RSSI", "dBm"), ("RSRP", "dBm"), ("RSRQ", "dB"), ("SINR", "dB"))
+
+    def __init__(self, master, theme: T.Theme):
+        super().__init__(master, bg=T.PANEL)
+        self.grid_columnconfigure(1, weight=1)
+        self.values: list[tk.Label] = []
+        self.words: list[tk.Label] = []
+        for r, (name, _) in enumerate(self.ROWS):
+            tk.Label(self, text=name, bg=T.PANEL, fg=T.MUTED, font=theme.label,
+                     anchor="w", bd=0, pady=0).grid(row=r, column=0, sticky="w", padx=(2, 0))
+            value = tk.Label(self, text="--", bg=T.PANEL, fg=T.INK, font=theme.table,
+                             anchor="e", bd=0, pady=0)
+            value.grid(row=r, column=1, sticky="e", padx=(6, 8))
+            word = tk.Label(self, text="", bg=T.PANEL, fg=T.MUTED, font=theme.chip,
+                            anchor="w", width=9, bd=0, pady=0)
+            word.grid(row=r, column=2, sticky="w")
+            self.values.append(value)
+            self.words.append(word)
+
+    def set_row(self, index: int, value: str, word: str, level: str) -> None:
+        set_label(self.values[index], text=value)
+        set_label(self.words[index], text=word,
+                  fg=T.MUTED if level == "none" else T.status_color(level))
+
+
 class Panel(tk.Frame):
     """A titled panel with no hero value - used for the table."""
 

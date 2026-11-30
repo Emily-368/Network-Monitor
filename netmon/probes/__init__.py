@@ -9,8 +9,10 @@ from .ping import PingProbe
 from .iface import IfaceProbe
 from .tcp import TcpProbe
 from .dns import DnsProbe
+from .cellular import CellularProbe
+from .web import WebProbe
 from .system import SystemProbe
 from .bandwidth import BandwidthProbe
 
-__all__ = ["PingProbe", "IfaceProbe", "TcpProbe", "DnsProbe", "SystemProbe",
-           "BandwidthProbe"]
+__all__ = ["PingProbe", "IfaceProbe", "TcpProbe", "DnsProbe", "CellularProbe",
+           "WebProbe", "SystemProbe", "BandwidthProbe"]

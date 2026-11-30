@@ -19,8 +19,8 @@ import logging
 import threading
 import time
 
-from .probes import (BandwidthProbe, DnsProbe, IfaceProbe, PingProbe,
-                     SystemProbe, TcpProbe)
+from .probes import (BandwidthProbe, CellularProbe, DnsProbe, IfaceProbe,
+                     PingProbe, SystemProbe, TcpProbe, WebProbe)
 from .state import LiveState
 from .storage import Storage
 from .util import default_route
@@ -98,6 +98,8 @@ class Collector(threading.Thread):
             IfaceProbe(self.cfg, self.state, self.storage),
             TcpProbe(self.cfg, self.state, self.storage),
             DnsProbe(self.cfg, self.state, self.storage),
+            CellularProbe(self.cfg, self.state, self.storage),
+            WebProbe(self.cfg, self.state, self.storage),
             SystemProbe(self.cfg, self.state, self.storage),
             BandwidthProbe(self.cfg, self.state, self.storage),
         ]
@@ -265,8 +267,7 @@ class Collector(threading.Thread):
                 return False
 
         def _launch() -> None:
-            probe.skip_first = False
-            asyncio.create_task(probe.tick(), name="bandwidth-on-demand")
+            asyncio.create_task(probe.tick(on_demand=True), name="bandwidth-on-demand")
 
         try:
             loop.call_soon_threadsafe(_launch)
@@ -285,6 +286,8 @@ class Collector(threading.Thread):
             IfaceProbe(self.cfg, self.state, self.storage),
             TcpProbe(self.cfg, self.state, self.storage),
             DnsProbe(self.cfg, self.state, self.storage),
+            CellularProbe(self.cfg, self.state, self.storage),
+            WebProbe(self.cfg, self.state, self.storage),
             SystemProbe(self.cfg, self.state, self.storage),
         ]
         results = {}

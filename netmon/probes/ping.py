@@ -136,6 +136,7 @@ class PingProbe:
                     proc.kill()
                 except ProcessLookupError:
                     pass
+                await proc.wait()   # reap it, or every timeout leaves a zombie
             return ([], count, "timeout")
         except OSError as exc:
             return ([], count, f"oserror:{exc.errno}")

@@ -1,29 +1,33 @@
 # netmon
 
-A real-time network monitor for a Raspberry Pi 3B with a DFRobot DFR0550-V2, a 5"
-800x480 DSI touchscreen.
-Python, Tkinter, SQLite. No browser, no Grafana, no Docker — it has to live
-inside 1 GB of RAM and leave the link it is measuring alone.
+A field-testing kit for cellular sites. A Raspberry Pi 3B with a 5" 800x480 touchscreen
+(DFRobot DFR0550-V2), plugged into a Teltonika RUT200 in a carry case, shows how
+good the mobile signal is where you are standing, and whether it actually carries
+traffic. It is for choosing where to put a MOVUS gateway (and so its FitMachines).
+
+It shows the RUT200's **RSSI, RSRP, RSRQ and SINR**, each rated Excellent to Poor,
+plus **latency**, **packet loss** and **HTTP and HTTPS** checks. A **survey** command
+records a named spot and adds a summary row to a CSV for the site report.
+Python, Tkinter, SQLite, in under 1 GB of RAM.
 
 ```
-● ONLINE  Internet (1.1.1.1)                                      3m  16:43:49
-┌── PI HEALTH ────── OK ─┬── LATENCY ──────── OK ─┬── THROUGHPUT ───────────── OK ─┐
-│ pi@raspberrypi Ethernet│ 18.8 ms      Internet  │ 0.781 Mbps in          ↑ 0.621 │
-│ 192.168.1.50           │ avg 19.1 p95 42.7 …    │ cap 94↓ 11.8↑ NIC limit · 3h   │
-│ 52 °C        up 3d 4h  │ ╭─╮                    │ ───╮                            │
-│ power OK · SD OK       │ ─╯ ╰──────────         │    ╰─────────                   │
-│ cpu      ██░░░░   12%  │   ▮  ▮▮      ▮ (loss)  │ in  ▌░░░░░░░░░ 0.8%            │
-│ ram      ███░░░   38%  │                        │ out ██░░░░░░░░ 5.3%            │
-│ sd       ██░░░░ 21G free                        │                                 │
+● ONLINE  Internet (1.1.1.1)                  ● SURVEY Pump room 42s  3m  16:43:49
+┌── PI HEALTH ────── OK ─┬── LATENCY ──────── OK ─┬── CELLULAR ─────────────── OK ─┐
+│ pi@raspberrypi Ethernet│ 38.8 ms      Internet  │ Good                       LTE │
+│ 192.168.1.50           │ avg 41.1 p95 62.7 …    │ Telstra                        │
+│ 52 °C        up 3d 4h  │ ╭─╮                    │ RSSI       -67 dBm  Good       │
+│ power OK · SD OK       │ ─╯ ╰──────────         │ RSRP       -89 dBm  Good       │
+│ cpu      ██░░░░   12%  │   ▮  ▮▮      ▮ (loss)  │ RSRQ       -11 dB   Good       │
+│ ram      ███░░░   38%  │                        │ SINR        14 dB   Good       │
+│ sd       ██░░░░ 21G free                        │ speed   12.3↓ 4.10↑ · 5m       │
 │ wear est ▌░░░░░   0.4% │                        │                                 │
-│ SD written  64G, 1G/day│                        │                                 │
-├── JITTER ─┬── TCP ───┬── DNS ───┬── LINK ───┬── AVAIL 24H ──┬── PACKET LOSS ───┤
-│ 2.4 ms    │ 28.5 ms  │ 24 ms    │ 100 Mbps  │ 99.974 %      │ 1.67 %   3 lost  │
+├── JITTER ─┬── PACKET LOSS ┬── DNS ──┬── HTTP ──┬── HTTPS ──┬── LINK ─────────────┤
+│ 2.4 ms    │ 0 %           │ 24 ms   │ 88 ms    │ 212 ms    │ 100 Mbps            │
 ├── TARGETS ───────────────────────────────────────────────────────────────────────┤
 │ TARGET    HOST          NOW   AVG   P95   JIT  LOSS%    1H     24H  STATE        │
-│ Gateway   192.168.1.1   3.5   1.9   3.7   0.2      0   100  99.998  OK           │
-│ Internet  1.1.1.1      18.8  19.1  42.7   2.4   1.67 99.861 99.974  OK           │
-│ Google    8.8.8.8      30.9  30.3  53.6   4.0      0   100  99.998  OK           │
+│ RUT200    192.168.1.1   0.9   1.1   1.7   0.2      0   100     100  OK           │
+│ Internet  1.1.1.1      38.8  41.1  62.7   4.4      0   100     100  OK           │
+│ Google    8.8.8.8      40.9  43.3  63.6   4.0      0   100     100  OK           │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -63,9 +67,81 @@ local edits; if one conflicts with an update, it stops and says so.
 bash scripts/update.sh
 ```
 
-On the panel: **tap the header** for a menu (run a capacity test, exit), and **tap
+On the panel: **tap the header** for a menu (run a speed test, exit), and **tap
 anywhere else** to change the time window. With a keyboard or over VNC: `←`/`→` or
-`1`–`4` for the window, `b` for a capacity test, `f` for fullscreen, `q` to quit.
+`1`–`4` for the window, `b` for a speed test, `f` for fullscreen, `q` to quit.
+
+---
+
+## Setting up the field kit
+
+1. **Connect the Pi's Ethernet port to a LAN port on the RUT200.** The router is
+   the Pi's default gateway, so `host: auto` finds it.
+2. **Make sure SSH is on** in the RUT200's web interface (System → Administration →
+   Access Control), for the LAN. The user is `root` and the password is the
+   router's admin password.
+3. **Save that password on the Pi**, in a file outside the repository that only your
+   user can read. It must not go in `config.yaml`, which is tracked in git:
+
+   ```bash
+   mkdir -p ~/.config/netmon && install -m 600 /dev/null ~/.config/netmon/rut200-password
+   ```
+
+   ```bash
+   nano ~/.config/netmon/rut200-password
+   ```
+
+   Type the password on one line, save, and exit. To use an SSH key instead, leave
+   the file out and add the Pi's public key to the RUT200.
+4. **Check it:** `.venv/bin/python -m netmon --selftest` prints a `cellular` line
+   with the operator, network type and four readings, or the reason it failed.
+
+The signal is read with Teltonika's `gsmctl` (`-q` RSSI, `-W` RSRP, `-M` RSRQ, `-Z`
+SINR, `-o` operator, `-t` network type), every 10 s. These flags come from
+Teltonika's documentation and have not yet been tried against a real RUT200 here;
+if a reading stays `--`, run `gsmctl -W` on the router over SSH and send the output.
+
+### Surveying a spot
+
+With the dashboard running, put the case where the gateway might go, leave it
+still, and run (over SSH, or with a keyboard):
+
+```bash
+bash scripts/survey.sh "Pump room"
+```
+
+It records 60 s (or `bash scripts/survey.sh "Pump room" 120`), shows
+`● SURVEY Pump room` in the panel's header meanwhile, then prints a summary and
+appends a row to `~/netmon-surveys.csv`: the averaged RSSI, RSRP, RSRQ and SINR,
+latency, jitter, loss, HTTP and HTTPS success, and an overall rating of **Good**,
+**Fair** or **Poor** with a one-line recommendation. Copy the CSV off with `scp`
+for the site report.
+
+### How the signal is rated
+
+Each reading is rated against three thresholds in `config.yaml`; anything below
+the last is Poor:
+
+| Reading | Excellent | Good | Fair | Poor |
+|---|---|---|---|---|
+| RSSI | ≥ −65 dBm | ≥ −75 | ≥ −85 | below |
+| RSRP | ≥ −80 dBm | ≥ −90 | ≥ −100 | below |
+| RSRQ | ≥ −10 dB | ≥ −15 | ≥ −20 | below |
+| SINR | ≥ 20 dB | ≥ 13 | ≥ 0 | below |
+
+These are the bands commonly used for LTE. The overall rating is the worse of RSRP
+(signal strength) and SINR (signal cleanliness); RSRQ is shown but not counted,
+because it drops whenever the cell is busy. On 3G, RSSI stands in. A survey's
+rating also takes in loss, latency and the HTTP/HTTPS results, so a strong signal
+that does not carry traffic is not rated Good.
+
+### Mobile data
+
+On a SIM, everything netmon sends is billed. With the defaults, pings to two
+internet targets once a second use roughly 30 MB a day, and the HTTP/HTTPS
+checks about 20 MB a day; the RUT200 ping stays on the LAN and costs nothing.
+Speed tests do not run on a schedule: one test uses tens of MB, so run them from
+the menu where you need one.
 
 ## The header
 
@@ -80,13 +156,17 @@ broken as a consequence:
 | `LAN FAULT` | the router does not answer | your network |
 | `ISP / UPSTREAM FAULT` | the router answers, nothing past it does | your provider |
 | `DNS FAULT` | pings work, names do not resolve | DNS settings |
+| `NO CELL SIGNAL` | the RUT200 has no mobile service | location, SIM, antenna |
 | `TCP FAULT` | pings work, TCP connections do not | firewall, filtering |
+| `WEB FAULT` | pings work, an HTTP or HTTPS check fails | filtering, captive portal |
+| `WEAK CELL SIGNAL` | online, but the signal is rated Poor | move the kit or add an antenna |
+| `NO MODEM DATA` | online, but the RUT200's signal cannot be read | SSH password, SSH enabled |
 
 ---
 
 ## What it measures, and why these definitions
 
-Latency and throughput get charts in the top row, beside the Pi's own health. The
+Latency and the cellular signal fill the top row, beside the Pi's own health. The
 Pi health tile also shows `user@hostname`, the IP address and the connection type,
 so you can read off what to `ssh` to.
 
@@ -95,8 +175,9 @@ so you can read off what to `ssh` to.
 | **Latency** | round-trip time of each ICMP echo, 1 Hz | `icmplib` |
 | **Packet loss** | echoes sent − answered, over a rolling 60-round window | `icmplib` |
 | **Jitter** | mean absolute difference between *consecutive* RTTs | derived |
-| **Throughput** | bytes/s across the Pi's own NIC, sampled at 1 Hz | `psutil` → kernel counters |
-| **Bandwidth** | capacity, by filling the link — daily or on demand | `speedtest-cli` or `iperf3` |
+| **Cellular** | RSSI, RSRP, RSRQ, SINR, operator and network type of the RUT200, every 10 s | `gsmctl` over SSH |
+| **HTTP / HTTPS** | a timed GET to each URL, every 30 s; HTTPS checks the certificate | `asyncio`, `ssl` |
+| **Speed** | capacity, by filling the link — on demand only | `speedtest-cli` or `iperf3` |
 | **TCP** | real SYN/SYN-ACK/ACK handshake time, retransmit rate | `asyncio`, `/proc/net/snmp` |
 | **DNS** | a timed lookup through the system resolver, every 15 s | `getaddrinfo` |
 | **Link** | carrier, negotiated speed, Wi-Fi signal | sysfs, `/proc/net/wireless`, `psutil` |
@@ -106,23 +187,11 @@ so you can read off what to `ssh` to.
 | **Pi health** | SoC temperature, under-voltage and throttling flags, CPU, RAM, uptime | sysfs, `vcgencmd`, `psutil` |
 | **SD card** | free space, total written, estimated wear, filesystem errors, read-only state | `disk_usage`, `/sys/fs/ext4`, `/proc/mounts` |
 
-Three of these are routinely conflated, so to be explicit:
+A few definitions, to be explicit:
 
-**Throughput is the Pi's own traffic.** The Pi is an endpoint on your network, not
-a device everything passes through, so other devices' traffic never reaches these
-counters. A household streaming 4K still reads near zero here. Seeing whole-network
-traffic would need a mirror port on a managed switch, or the router's own counters.
-
-**Bandwidth is not throughput.** Bandwidth is what the link *can* carry and can
-only be found by saturating it — which is why it runs daily, not once a second.
-Throughput is what is *actually* flowing, read for free from the kernel's byte
-counters at 1 Hz. The tile shows both on one Mbps axis: throughput is the
-line, capacity is the dashed reference, and the meter underneath gives
-throughput as a share of capacity so the headroom stays readable even when the
-link is nearly idle and the two numbers are three orders of magnitude apart.
-Press `b` and watch the throughput line jump to the capacity line — that is the
-whole distinction in one picture. The charts shade the period of each test, so the
-latency spike it causes is not mistaken for a network problem.
+**A speed test is the only thing that fills the link.** It runs only when you ask,
+and the charts shade the period of each test, so the latency spike it causes is
+not mistaken for a network problem.
 
 **Jitter is the mean consecutive delta, not the standard deviation.** It is
 packet *delay variation* — what actually breaks a voice call. A link with a
@@ -155,12 +224,14 @@ keys are reported at startup rather than ignored. The parts worth changing:
 
 ```yaml
 targets:
-  - { name: Gateway,  host: auto,    primary: false }   # auto = default gateway
+  - { name: RUT200,   host: auto,    primary: false }   # auto = default gateway
   - { name: Internet, host: 1.1.1.1, primary: true  }   # primary drives the big tiles
 
 probes:
   ping:      { interval: 1.0, count: 1, loss_window: 60, outage_after: 3 }
-  bandwidth: { method: speedtest, interval: 86400 }     # or iperf3
+  cellular:  { host: auto, user: root, password_file: ~/.config/netmon/rut200-password }
+  web:       { targets: [{ name: HTTPS, url: "https://www.gstatic.com/generate_204" }] }
+  bandwidth: { method: speedtest, scheduled: false }    # or iperf3
 
 thresholds:
   latency_warn_ms: 40     # amber
@@ -168,8 +239,9 @@ thresholds:
   loss_warn_pct: 2.0
 ```
 
-Pinging the gateway *and* something external is the useful pattern: when both
-go red the problem is yours, when only the external one does it is upstream.
+Pinging the RUT200 *and* something external is the useful pattern: when both
+go red the problem is between the Pi and the router; when only the external one
+does, it is the cellular link or beyond.
 
 ### Capacity test: prefer iperf3
 
@@ -190,9 +262,9 @@ probes:
 The Pi 3B's Ethernet is 100 Mbps (about 94 Mbps in practice) and shares the USB 2.0
 bus; its Wi-Fi is 2.4 GHz only and usually slower still. A capacity test reports the
 slower of your line and the Pi, so on a faster plan it reads about 94 Mbps however
-fast the line is, and the tile marks that result `NIC limit`. Latency, loss, jitter,
-DNS and availability are not affected. A Pi 4 has true gigabit Ethernet and runs
-netmon unchanged.
+fast the line is. Through the RUT200, the cellular link is usually the slower of
+the two, so the Pi is rarely the limit. Latency, loss, jitter,
+DNS and the signal readings are not affected either way.
 
 ---
 
@@ -255,9 +327,11 @@ Set `general.db_path` to a USB stick if you want to be stricter, or raise
 
 ```
 netmon/
-  __main__.py      CLI: dashboard / --headless / --selftest / --report
+  __main__.py      CLI: dashboard / --headless / --selftest / --report / --survey
   config.py        YAML over dataclass defaults, with guard rails
   verdict.py       the header's plain-English diagnosis
+  signal_quality.py  Excellent / Good / Fair / Poor ratings for the cell signal
+  survey.py        record a named spot and append a summary to the survey CSV
   collector.py     asyncio scheduler in a background thread
   state.py         in-RAM history + the snapshot the UI reads
   storage.py       SQLite: buffered writes, rollup, purge, availability
@@ -266,6 +340,8 @@ netmon/
     iface.py       throughput, errors, address, link state, Wi-Fi signal
     tcp.py         handshake time, retransmits
     dns.py         timed lookup through the system resolver
+    cellular.py    the RUT200's signal, via gsmctl over SSH
+    web.py         HTTP and HTTPS checks
     system.py      Pi temperature, under-voltage, throttling, CPU
     bandwidth.py   capacity (speedtest / iperf3), in a worker thread
   ui/
@@ -293,7 +369,12 @@ zero.
 |---|---|
 | everything reads NO REPLY | ICMP blocked — run `--selftest`, check the sysctl above |
 | `ModuleNotFoundError: tkinter` | `sudo apt install python3-tk` (and the venv needs `--system-site-packages`) |
-| throughput always 0 | wrong interface — set `general.interface` to `eth0`/`wlan0` |
+| cellular tile says `SSH login refused` | wrong password in `~/.config/netmon/rut200-password` |
+| cellular tile says `SSH is off on the router` | enable SSH for the LAN in the RUT200's Access Control page |
+| cellular tile says `router's SSH key changed` | a different RUT200: `rm ~/.local/share/netmon/rut200_known_hosts` |
+| cellular readings stay `--` | run `gsmctl -q` and `gsmctl -W` on the router and compare |
+| HTTPS says `cert error` | a captive portal or filtering proxy is intercepting traffic |
+| survey says netmon is not running | start the dashboard first: the survey only reads its measurements |
 | capacity test always fails | `pip install speedtest-cli`, or switch to `method: iperf3` |
 | `UNDER-VOLTAGE` or `power dipped` in the Pi health tile | use a better power supply; it can cause network errors too |
 | `SD READ-ONLY` or `SD ... errors` in the Pi health tile | the card may be failing: back it up and replace it |

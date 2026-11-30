@@ -5,23 +5,21 @@ Layout, for the 5" 800x480 DSI panel (DFRobot DFR0550-V2):
     +----------------------------------------------------------------+
     | VERDICT (what is wrong and whose problem)  detail  | window clock |
     +------------------+------------------+--------------------------+
-    | PI HEALTH + SD   | LATENCY          | THROUGHPUT vs capacity   |
-    | user@host, IP    |                  |                          |
+    | PI HEALTH + SD   | LATENCY          | CELLULAR (RUT200)        |
+    | user@host, IP    |                  | RSSI RSRP RSRQ SINR      |
     +------------------+------------------+--------------------------+
-    | JITTER | TCP | DNS | LINK + errors | AVAILABILITY | PACKET LOSS |
+    | JITTER | PACKET LOSS | DNS | HTTP | HTTPS | LINK + errors      |
     +----------------------------------------------------------------+
     | per-target table + latest event                                |
     +----------------------------------------------------------------+
 
-The Pi's own health and address come first in the top row, then latency and
-throughput with their charts; the rest are compact readouts. Every charted value is also in the table, so the
-screen is readable when the TFT's viewing angle washes the colours out.
+Built as a field-testing kit: the Pi is plugged into a Teltonika RUT200, and the
+screen answers "is this a good spot for the gateway?". The cellular tile rates
+the RUT200's signal; latency, loss and the HTTP/HTTPS checks show whether that
+signal actually carries traffic. A survey run from the command line shows in the
+header while it records.
 
 Tap the header for the touch menu; tap anywhere else to change the time window.
-
-Bandwidth vs throughput sits in one tile on purpose. Both are Mbps, so they
-share a single axis - throughput is the line, capacity is the dashed reference,
-and the headroom between them is the thing you actually want to see.
 """
 
 from __future__ import annotations
@@ -30,18 +28,19 @@ import logging
 import time
 import tkinter as tk
 
+from .. import signal_quality as Q
+from ..survey import marker_path, read_marker
 from ..util import (fmt_avail, fmt_clock, fmt_duration, fmt_mbps, fmt_ms,
                     fmt_pct, fmt_rate)
 from ..verdict import diagnose
 from . import theme as T
 from .theme import Theme
-from .widgets import (BarChart, CapacityMeter, LineChart, Panel, StatRow,
-                      TargetTable, Tile, set_label)
+from .widgets import (BarChart, CapacityMeter, LineChart, Panel, SignalTable,
+                      StatRow, TargetTable, Tile, set_label)
 
 log = logging.getLogger(__name__)
 
 MENU_TIMEOUT_MS = 15000     # an unattended kiosk must not stay stuck on the menu
-NIC_LIMIT = 0.9             # a result this close to link speed measured the Pi
 TAP_DEBOUNCE_S = 0.6        # one finger should not count as two taps
 
 
@@ -80,9 +79,9 @@ class Dashboard:
         # How long a line may bridge missing columns before it breaks. Tied to
         # each probe's cadence, so a real gap in the data still reads as a gap.
         self.gap_ping = cfg.probes.ping.interval * 3.0
-        self.gap_iface = cfg.probes.iface.interval * 3.0
-        self.gap_tcp = cfg.probes.tcp.interval * 2.5
         self.gap_dns = cfg.probes.dns.interval * 2.5
+        self.gap_web = cfg.probes.web.interval * 2.5
+        self.survey_marker = marker_path(cfg)
         self._menu_after = None
         self._last_tap = float("-inf")
 
@@ -125,6 +124,9 @@ class Dashboard:
 
         right = tk.Frame(head, bg=T.PAGE)
         right.grid(row=0, column=1, sticky="e")
+        self.hdr_survey = tk.Label(right, text="", bg=T.PAGE, fg=T.STATUS["warn"],
+                                   font=th.chip)
+        self.hdr_survey.pack(side="left", padx=(0, 10))
         self.hdr_window = tk.Label(right, text="", bg=T.PAGE, fg=T.MUTED, font=th.label)
         self.hdr_window.pack(side="left", padx=(0, 8))
         self.hdr_clock = tk.Label(right, text="", bg=T.PAGE, fg=T.INK, font=th.clock)
@@ -170,19 +172,12 @@ class Dashboard:
         self.r_pi_written = StatRow(self.t_pi.body, th, "SD written")
         self.r_pi_written.pack(fill="x", padx=2, pady=(2, 0))
 
-        self.t_bw = Tile(prime, th, "Throughput", unit="Mbps in")
-        self.t_bw.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
-        # The meter is packed first so it keeps its height when space is tight;
-        # it carries the series identity for the chart above it.
-        self.m_bw = CapacityMeter(
-            self.t_bw.body, th,
-            [("in", T.SERIES["blue"]), ("out", T.SERIES["orange"])],
-            warn_pct=self.th.util_warn_pct)
-        self.m_bw.pack(fill="x", side="bottom", pady=(2, 0))
-        self.c_bw = LineChart(self.t_bw.body, th,
-                              [("rx", T.SERIES["blue"]), ("tx", T.SERIES["orange"])],
-                              height=44)
-        self.c_bw.pack(fill="both", expand=True)
+        self.t_cell = Tile(prime, th, "Cellular", hero_font=th.hero_sm)
+        self.t_cell.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
+        self.cell_table = SignalTable(self.t_cell.body, th)
+        self.cell_table.pack(fill="x")
+        self.r_cell_speed = StatRow(self.t_cell.body, th, "speed")
+        self.r_cell_speed.pack(fill="x", padx=2, pady=(4, 0))
 
         # -- compact row ------------------------------------------------ #
         row2 = tk.Frame(outer, bg=T.PAGE)
@@ -204,23 +199,21 @@ class Dashboard:
             return tile, chart
 
         self.t_jitter, self.c_jitter = compact(0, "Jitter", "ms", T.SERIES["aqua"])
-        self.t_tcp, self.c_tcp = compact(1, "TCP connect", "ms", T.SERIES["violet"])
-        self.t_dns, self.c_dns = compact(2, "DNS", "ms", T.SERIES["yellow"])
-        self.t_link, _ = compact(3, "Link", "Mbps", None)
-        self.t_avail, _ = compact(4, "Avail 24h", "%", None)
-        self.t_loss, _ = compact(5, "Packet loss", "%", None)
+        self.t_loss, _ = compact(1, "Packet loss", "%", None)
         self.c_loss = BarChart(self.t_loss.body, th, T.SERIES["blue"], height=26,
                                show_axis=False)
         self.c_loss.pack(fill="both", expand=True)
+        self.t_dns, self.c_dns = compact(2, "DNS", "ms", T.SERIES["yellow"])
+        # The first two configured web checks; normally HTTP then HTTPS.
+        names = [t.name for t in self.cfg.probes.web.targets] + ["HTTP", "HTTPS"]
+        self.t_web1, self.c_web1 = compact(3, names[0], "ms", T.SERIES["orange"])
+        self.t_web2, self.c_web2 = compact(4, names[1], "ms", T.SERIES["green"])
+        self.t_link, _ = compact(5, "Link", "Mbps", None)
 
         self.r_link_err = StatRow(self.t_link.body, th, "errors")
         self.r_link_err.pack(fill="x")
         self.r_link_total = StatRow(self.t_link.body, th, "total")
         self.r_link_total.pack(fill="x")
-        self.r_avail_1h = StatRow(self.t_avail.body, th, "1h")
-        self.r_avail_1h.pack(fill="x")
-        self.r_avail_out = StatRow(self.t_avail.body, th, "outages 24h")
-        self.r_avail_out.pack(fill="x")
 
         # -- table ------------------------------------------------------ #
         bottom = Panel(outer, th, "Targets")
@@ -238,7 +231,7 @@ class Dashboard:
         self.menu = tk.Frame(self.root, bg=T.AXIS, bd=0)
         inner = tk.Frame(self.menu, bg=T.PANEL)
         inner.pack(fill="both", expand=True, padx=2, pady=2)
-        for text, action in (("Run capacity test", self._menu_bandwidth),
+        for text, action in (("Run speed test (uses data)", self._menu_bandwidth),
                              ("Exit dashboard", self.quit),
                              ("Close", self.hide_menu)):
             tk.Button(inner, text=text, command=action, font=self.theme.menu,
@@ -310,7 +303,7 @@ class Dashboard:
         if self.collector is None:
             return
         if self.collector.request_bandwidth():
-            self.footer.configure(text="capacity test requested")
+            self.footer.configure(text="speed test requested")
 
     def quit(self) -> None:
         self._closing = True
@@ -357,24 +350,31 @@ class Dashboard:
         stale = snap["stale"]
         primary = snap["primary"] or {}
         iface = snap["iface"]
-        tcp = snap["tcp"]
         bw = snap["bandwidth"]
 
         spans = bw["spans"]
         self._render_header(snap)
         self._render_latency(primary, t0, t1, stale, spans)
         self._render_loss(primary, t0, t1, stale, spans)
-        self._render_bandwidth(iface, bw, t0, t1, stale, spans)
-        self._render_compact(primary, iface, tcp, snap, t0, t1, stale)
+        self._render_cell(snap, stale)
+        self._render_compact(primary, iface, snap, t0, t1, stale)
         self._render_table(snap)
         self._render_pi(snap, stale)
-        self._render_footer(snap, tcp)
+        self._render_footer(snap)
 
     def _render_header(self, snap) -> None:
         set_label(self.hdr_clock, text=fmt_clock(snap["now"]))
         set_label(self.hdr_window, text=_fmt_window(self.window_s))
 
-        lv, headline, detail = diagnose(snap)
+        survey = read_marker(self.survey_marker)
+        if survey and snap["now"] < survey["end"] + 30:
+            left = int(survey["end"] - snap["now"])
+            set_label(self.hdr_survey, text=f"● SURVEY {str(survey['location'])[:16]}  "
+                                            + (f"{left}s" if left > 0 else "saving"))
+        else:
+            set_label(self.hdr_survey, text="")
+
+        lv, headline, detail = diagnose(snap, self.th)
         set_label(self.hdr_state, text=f"● {headline}",
                   fg=T.MUTED if lv == "none" else T.status_color(lv))
         set_label(self.hdr_detail, text=detail)
@@ -429,68 +429,72 @@ class Dashboard:
         self.c_loss.draw(p["ts"], values, t0, t1, y_floor=max(1.0, th.loss_warn_pct),
                          spans=spans)
 
-    def _render_bandwidth(self, iface, bw, t0, t1, stale, spans) -> None:
-        """Throughput (live, 1 Hz) against measured capacity (hourly)."""
-        th = self.th
-        tile = self.t_bw
-        if stale:
-            tile.set_level("none")
-            tile.set_value("--", "collector not reporting")
-            return
+    def _render_cell(self, snap, stale) -> None:
+        """The RUT200's signal, rated, plus the last on-demand speed test."""
+        tile = self.t_cell
+        cell = snap["cell"]
+        bw = snap["bandwidth"]
 
-        rx, tx = iface.get("rx"), iface.get("tx")
-        cap_down = bw.get("down_mbps")
-        cap_up = bw.get("up_mbps")
-        fallback = iface.get("speed_mbps") or self.cfg.ui.link_capacity_mbps
-        cap_ref = cap_down or fallback
-
-        util = None
-        if cap_ref and rx is not None:
-            shares = [rx / cap_ref * 100.0]
-            if tx is not None and cap_up:
-                shares.append(tx / cap_up * 100.0)
-            util = max(shares)
-
-        tile.set_level(T.level(util, th.util_warn_pct, th.util_crit_pct))
-
-        speed = iface.get("speed_mbps")
         if bw.get("running"):
-            cap_text = "capacity test running"
-        elif cap_down:
-            # At link speed the test has measured the Pi's NIC, not the line.
-            limit = " NIC limit" if speed and cap_down >= speed * NIC_LIMIT else ""
+            speed = "running..."
+        elif bw.get("down_mbps"):
             age = fmt_duration(bw.get("age_s")) if bw.get("age_s") else "now"
-            cap_text = (f"cap {fmt_mbps(cap_down)}↓ {fmt_mbps(cap_up)}↑{limit}"
-                        f" · {age}")
+            speed = f"{fmt_mbps(bw['down_mbps'])}↓ {fmt_mbps(bw.get('up_mbps'))}↑ · {age}"
         else:
-            cap_text = f"no test yet, assuming {fmt_mbps(fallback)}"
+            speed = "tap header to test"
+        self.r_cell_speed.set(speed)
 
-        tile.set_value(fmt_mbps(rx), sub=cap_text, aux=f"↑ {fmt_mbps(tx)}")
-        self.c_bw.draw(
-            [iface["ts"], iface["ts"]],
-            [iface["rx_series"], iface["tx_series"]],
-            t0, t1,
-            y_floor=1.0,
-            fmt=fmt_mbps,
-            reference=cap_ref,
-            reference_label=f"cap {fmt_mbps(cap_ref)}" if cap_ref else "",
-            max_gap_s=self.gap_iface,
-            spans=spans,
-        )
+        quality = Q.assess(cell, self.th)
+        if not cell["enabled"]:
+            tile.set_level("none")
+            tile.set_value("off", sub="probes.cellular is disabled")
+        elif stale:
+            tile.set_level("none")
+            tile.set_value("--", sub="collector not reporting")
+        elif not cell["fresh"]:
+            tile.set_level("none")
+            tile.set_value("--", sub=cell["error"] or "waiting for the RUT200")
+        elif cell["no_signal"]:
+            tile.set_level("crit")
+            tile.set_value("No signal", sub=cell["operator"] or "no operator",
+                           aux=cell["network"])
+        else:
+            tile.set_level(Q.level(quality["overall"]))
+            tile.set_value(Q.word(quality["overall"]),
+                           sub=cell["operator"] or "operator unknown", aux=cell["network"])
 
-        # The meter carries the "vs": throughput as a share of capacity, which
-        # stays legible even when the chart is scaled to a near-idle link.
-        def share(value, capacity):
-            if value is None or not capacity:
-                return None, "--"
-            pct = value / capacity * 100.0
-            return pct, f"{fmt_pct(pct, 1)}%"
+        for i, (metric, unit) in enumerate(zip(Q.METRICS, ("dBm", "dBm", "dB", "dB"))):
+            value = cell[metric]
+            self.cell_table.set_row(i, "--" if value is None else f"{value:.0f} {unit}",
+                                    Q.word(quality[metric]) if value is not None else "",
+                                    Q.level(quality[metric]))
 
-        in_pct, in_txt = share(rx, cap_ref)
-        out_pct, out_txt = share(tx, cap_up or cap_ref)
-        self.m_bw.draw([in_pct, out_pct], [in_txt, out_txt])
+    def _render_web(self, tile, chart, w, stale, t0, t1) -> None:
+        th = self.th
+        if stale or w is None:
+            tile.set_level("none")
+            tile.set_value("--", sub="" if stale else "not configured")
+            return
+        if not w["attempts"]:
+            lv = "none"
+        elif w["failing"]:
+            lv = "crit"
+        elif w["error"]:
+            lv = "warn"
+        else:
+            lv = T.level(w["ms"], th.web_warn_ms, th.web_crit_ms)
+        tile.set_level(lv, show_text=False)
+        if w["error"]:
+            sub = w["error"]
+        elif w["status"]:
+            sub = f"{w['status']} OK"
+        else:
+            sub = "waiting"
+        tile.set_value("--" if w["error"] else fmt_ms(w["ms"], 0), sub=sub)
+        chart.draw([w["ts"]], [w["series"]], t0, t1, y_floor=200.0,
+                   max_gap_s=self.gap_web)
 
-    def _render_compact(self, p, iface, tcp, snap, t0, t1, stale) -> None:
+    def _render_compact(self, p, iface, snap, t0, t1, stale) -> None:
         th = self.th
 
         # Jitter
@@ -505,21 +509,6 @@ class Dashboard:
             self.c_jitter.draw([p["ts"]], [p["jitter_series"]], t0, t1,
                                y_floor=max(2.0, th.jitter_warn_ms / 2),
                                max_gap_s=self.gap_ping)
-
-        # TCP handshake
-        if stale:
-            self.t_tcp.set_level("none")
-            self.t_tcp.set_value("--")
-        else:
-            lv = T.level(tcp.get("connect_ms"), th.tcp_warn_ms, th.tcp_crit_ms)
-            if tcp.get("connect_ms") is None and tcp.get("attempts"):
-                lv = "crit"
-            self.t_tcp.set_level(lv, show_text=False)
-            retrans = tcp.get("retrans_pct")
-            self.t_tcp.set_value(fmt_ms(tcp.get("connect_ms")),
-                                 sub=f"retrans {fmt_pct(retrans)}%")
-            self.c_tcp.draw([tcp["ts"]], [tcp["connect_series"]], t0, t1,
-                            y_floor=50.0, max_gap_s=self.gap_tcp)
 
         # DNS lookup
         dns = snap["dns"]
@@ -538,20 +527,12 @@ class Dashboard:
             self.c_dns.draw([dns["ts"]], [dns["series"]], t0, t1,
                             y_floor=50.0, max_gap_s=self.gap_dns)
 
+        web = snap["web"] + [None, None]
+        self._render_web(self.t_web1, self.c_web1, web[0], stale, t0, t1)
+        self._render_web(self.t_web2, self.c_web2, web[1], stale, t0, t1)
+
         # The link itself, and the errors on it
         self._render_link(iface, stale)
-
-        # Availability
-        avail = (p or {}).get("avail_24h")
-        lv = T.level(avail, th.avail_warn_pct, th.avail_crit_pct, lower_is_better=False)
-        self.t_avail.set_level(lv, show_text=False)
-        last = (p or {}).get("last_outage_duration")
-        self.t_avail.set_value(fmt_avail(avail),
-                               sub=f"last outage {fmt_duration(last)}" if last
-                               else "no recent outage")
-        self.r_avail_1h.set(f"{fmt_avail((p or {}).get('avail_1h'))}%"
-                            if (p or {}).get("avail_1h") is not None else "--")
-        self.r_avail_out.set(str((p or {}).get("outages", 0)))
 
     def _render_link(self, iface, stale) -> None:
         th = self.th
@@ -672,7 +653,7 @@ class Dashboard:
         self.r_pi_written.set("--" if written is None else
                               f"{_human_bytes(written)}, {_human_bytes(per_day or 0)}/day")
 
-    def _render_footer(self, snap, tcp) -> None:
+    def _render_footer(self, snap) -> None:
         bits = []
         if snap["stale"]:
             age = snap["now"] - (snap["collector_ts"] or snap["now"])
@@ -687,8 +668,8 @@ class Dashboard:
                         f"{ev['detail'][:48]}")
         if not bits:
             bits.append(f"history {_human_bytes(snap['db_bytes'])}"
-                        f"   tcp {tcp.get('host')}:{tcp.get('port')}"
-                        f"   tap header for menu")
+                        f"   tap header for menu"
+                        f"   survey a spot: bash scripts/survey.sh \"Name\"")
         set_label(self.footer, text="     ".join(bits))
 
 

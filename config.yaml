@@ -15,10 +15,10 @@ general:
   # Samples held in RAM per series (1800 @ 1 Hz = the 30 min chart window).
   history_points: 1800
 
-# What to ping. "auto" resolves to the default gateway.
+# What to ping. "auto" resolves to the default gateway, which is the RUT200.
 # Exactly one target should be primary: it drives the big readouts.
 targets:
-  - { name: Gateway,  host: auto,     primary: false }
+  - { name: RUT200,   host: auto,     primary: false }
   - { name: Internet, host: 1.1.1.1,  primary: true  }
   - { name: Google,   host: 8.8.8.8,  primary: false }
 
@@ -48,6 +48,29 @@ probes:
     host: cloudflare.com
     timeout: 3.0
 
+  # The RUT200's cellular signal, read with Teltonika's gsmctl over SSH.
+  cellular:
+    enabled: true
+    host: auto             # the default gateway; or the router's LAN IP, e.g. 192.168.1.1
+    port: 22
+    user: root
+    # The router's password lives in this file, not here, so it never ends up in
+    # git. Create it with:  install -m 600 /dev/null ~/.config/netmon/rut200-password
+    # Without the file, key-based SSH is tried instead.
+    password_file: ~/.config/netmon/rut200-password
+    interval: 10.0
+    timeout: 15.0
+
+  # HTTP and HTTPS checks: a plain GET, timed to the first line of the reply.
+  # Only the status line is read, so each check uses a few KB of SIM data.
+  web:
+    enabled: true
+    interval: 30.0
+    timeout: 10.0
+    targets:
+      - { name: HTTP,  url: "http://connectivitycheck.gstatic.com/generate_204" }
+      - { name: HTTPS, url: "https://www.gstatic.com/generate_204" }
+
   system:
     interval: 10.0         # Pi temperature, power, CPU, RAM, SD card
     # For the SD wear estimate: how many times the whole card can be rewritten.
@@ -58,9 +81,10 @@ probes:
   bandwidth:
     enabled: true
     method: speedtest      # speedtest | iperf3 | none
-    # A capacity test saturates the link and shows up as latency: keep it rare.
-    # Tap the header on the panel to run one on demand.
-    interval: 86400.0
+    # A speed test over a SIM uses real data (tens of MB), so none run on a
+    # schedule. Tap the header on the panel to run one at the current spot.
+    scheduled: false
+    interval: 86400.0      # only used when scheduled: true
     run_at_start: false
     threads: 2             # speedtest: cap CPU/RAM on a Pi 3B
     iperf3_server: ""      # e.g. 192.168.1.50
@@ -76,9 +100,11 @@ ui:
   # Starting time window for the charts; tap the screen or press 1-4 to cycle.
   window_seconds: 180
   windows: [60, 180, 600, 1800]
-  # Fallback link capacity (Mbps) until a bandwidth test has run.
-  # Pi 3B note: its Ethernet is 100 Mbps (~94 real) and shares the USB 2.0 bus.
-  link_capacity_mbps: 100
+
+# Surveys: python -m netmon --survey "Pump room"   (or scripts/survey.sh)
+survey:
+  seconds: 60              # how long each spot is recorded
+  csv_path: ~/netmon-surveys.csv
 
 thresholds:
   latency_warn_ms: 40
@@ -93,9 +119,6 @@ thresholds:
   # Interface errors+drops per second.
   err_warn_rate: 1.0
   err_crit_rate: 10.0
-  # Throughput as a share of measured capacity.
-  util_warn_pct: 70.0
-  util_crit_pct: 90.0
   avail_warn_pct: 99.5
   avail_crit_pct: 99.0
   # Wi-Fi signal, when the measured interface is wireless.
@@ -111,3 +134,12 @@ thresholds:
   sd_used_crit_pct: 95
   sd_wear_warn_pct: 70
   sd_wear_crit_pct: 90
+  # HTTP/HTTPS response time.
+  web_warn_ms: 1000
+  web_crit_ms: 3000
+  # Cellular quality: the lowest Excellent, Good and Fair readings, best first.
+  # Anything below the last is Poor. Overall = the worse of RSRP and SINR (RSSI on 3G).
+  rssi_bands: [-65, -75, -85]     # dBm
+  rsrp_bands: [-80, -90, -100]    # dBm
+  rsrq_bands: [-10, -15, -20]     # dB
+  sinr_bands: [20, 13, 0]         # dB

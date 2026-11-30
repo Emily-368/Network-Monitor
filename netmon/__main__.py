@@ -5,6 +5,8 @@
     python -m netmon --headless       collector only, no display needed
     python -m netmon --selftest       probe everything once and print the result
     python -m netmon --report         summarise the stored history and exit
+    python -m netmon --survey NAME    record a test at a named spot (needs the
+                                      dashboard or --headless running)
 """
 
 from __future__ import annotations
@@ -52,6 +54,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="run one round of every probe, print findings, exit")
     p.add_argument("--report", action="store_true",
                    help="print a summary of the stored history and exit")
+    p.add_argument("--survey", metavar="LOCATION",
+                   help="record a test at a named spot and save it to the survey CSV")
+    p.add_argument("--duration", type=int, default=None,
+                   help="survey length in seconds (default: survey.seconds)")
     p.add_argument("--log-level", default=None,
                    help="DEBUG, INFO, WARNING, ERROR")
     p.add_argument("--version", action="version", version=f"netmon {__version__}")
@@ -119,6 +125,18 @@ def _selftest(cfg) -> int:
     d = snap["dns"]
     print(f"    dns lookup   {fmt_ms(d['ms'])} ms for {d['host']}"
           f"{'' if d['ms'] is not None else '   ' + str(d['last_error'])}")
+    cell = snap["cell"]
+    if not cell["enabled"]:
+        print("    cellular     disabled")
+    elif cell["fresh"]:
+        print(f"    cellular     {cell['operator'] or '?'} {cell['network'] or ''}   "
+              + "   ".join(f"{m.upper()} {'--' if cell[m] is None else f'{cell[m]:.0f}'}"
+                           for m in ("rssi", "rsrp", "rsrq", "sinr")))
+    else:
+        print(f"    cellular     no reading: {cell['error']}")
+    for w in snap["web"]:
+        print(f"    {w['name']:<12} {fmt_ms(w['ms'], 0) if not w['error'] else '--':>5} ms"
+              f"   {w['error'] or w['status']}   {w['url']}")
     s = snap["system"]
     print(f"    the Pi       temp {s['temp_c'] if s['temp_c'] is not None else '--'} C"
           f"   {s['power_text'] or 'power unknown (no vcgencmd)'}")
@@ -201,11 +219,11 @@ def _headless(cfg) -> int:
             return 1
         snap = state.snapshot(60)
         p = snap["primary"] or {}
-        log.info("%s rtt %s ms  jitter %s  loss %s%%  avail24h %s%%  "
-                 "thru %s/%s Mbps  up %s",
+        c = snap["cell"]
+        log.info("%s rtt %s ms  jitter %s  loss %s%%  cell %s RSRP %s SINR %s  up %s",
                  p.get("name", "?"), fmt_ms(p.get("rtt_avg")), fmt_ms(p.get("jitter")),
-                 fmt_pct(p.get("loss_pct")), fmt_pct(p.get("avail_24h"), 3),
-                 fmt_mbps(snap["iface"].get("rx")), fmt_mbps(snap["iface"].get("tx")),
+                 fmt_pct(p.get("loss_pct")), c["network"] or "--",
+                 fmt_ms(c["rsrp"], 0), fmt_ms(c["sinr"], 0),
                  fmt_duration(snap["uptime_s"]))
     collector.stop()
     return 0
@@ -252,6 +270,9 @@ def main(argv: list[str] | None = None) -> int:
         cfg.ui.fullscreen = False
         cfg.ui.hide_cursor = False
 
+    if args.survey:
+        from .survey import run_survey
+        return run_survey(cfg, args.survey, args.duration)
     if args.selftest:
         return _selftest(cfg)
     if args.report:

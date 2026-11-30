@@ -353,6 +353,104 @@ class DnsState:
 
 
 # --------------------------------------------------------------------------- #
+# The RUT200's modem
+# --------------------------------------------------------------------------- #
+
+
+class CellState:
+    def __init__(self):
+        self.enabled = False
+        self.rssi: float | None = None
+        self.rsrp: float | None = None
+        self.rsrq: float | None = None
+        self.sinr: float | None = None
+        self.operator = ""
+        self.network = ""
+        self.ts: float | None = None            # last successful read
+        self.error: str | None = None
+        self.attempts = 0
+        self.fails = 0
+
+    def record(self, ts: float, reading: dict) -> None:
+        self.ts = ts
+        for key in ("rssi", "rsrp", "rsrq", "sinr"):
+            setattr(self, key, reading.get(key))
+        self.operator = reading.get("operator") or ""
+        self.network = reading.get("network") or ""
+
+    def snapshot(self, now: float, stale_after: float) -> dict:
+        age = (now - self.ts) if self.ts else None
+        fresh = age is not None and age <= stale_after
+        values = {k: (getattr(self, k) if fresh else None)
+                  for k in ("rssi", "rsrp", "rsrq", "sinr")}
+        return {
+            **values,
+            "enabled": self.enabled,
+            "fresh": fresh,
+            # A fresh read with no signal values: the modem has no service.
+            "no_signal": fresh and all(v is None for v in values.values()),
+            "operator": self.operator if fresh else "",
+            "network": self.network if fresh else "",
+            "age_s": age,
+            "error": self.error,
+            "attempts": self.attempts,
+            "fails": self.fails,
+        }
+
+
+# --------------------------------------------------------------------------- #
+# HTTP / HTTPS checks
+# --------------------------------------------------------------------------- #
+
+
+class WebTargetState:
+    FAILING_AFTER = 2
+
+    def __init__(self, name: str, url: str, maxlen: int):
+        self.name = name
+        self.url = url
+        self.fetch = Series(max(60, maxlen // 10))   # ms, None when it failed
+        self.status: int | None = None
+        self.error: str | None = None
+        self.attempts = 0
+        self.fails = 0
+        self.consec_fail = 0
+
+    def record(self, ts: float, ms: float | None, status: int | None,
+               error: str | None) -> str | None:
+        """Record one check. Returns an event detail on a change of state."""
+        self.attempts += 1
+        self.status = status
+        self.error = error
+        self.fetch.add(ts, ms if error is None else None)
+        if error is None:
+            was_failing = self.consec_fail >= self.FAILING_AFTER
+            self.consec_fail = 0
+            return f"{self.name} recovered" if was_failing else None
+        self.fails += 1
+        self.consec_fail += 1
+        if self.consec_fail == self.FAILING_AFTER:
+            return f"{self.name} failing: {error}"
+        return None
+
+    def snapshot(self, window_s: float, now: float) -> dict:
+        win = self.fetch.window(max(window_s, 600), now)
+        return {
+            "name": self.name,
+            "url": self.url,
+            "ms": self.fetch.last(),
+            "status": self.status,
+            "error": self.error,
+            "ok": self.attempts > 0 and self.error is None,
+            "failing": self.consec_fail >= self.FAILING_AFTER,
+            "attempts": self.attempts,
+            "fails": self.fails,
+            "ts": [t for t, _ in win],
+            "series": [v for _, v in win],
+        }
+
+
+# --------------------------------------------------------------------------- #
 # The Pi itself
 # --------------------------------------------------------------------------- #
 
@@ -469,6 +567,9 @@ class LiveState:
         self.iface = IfaceState(maxlen)
         self.tcp = TcpState(maxlen)
         self.dns = DnsState(maxlen)
+        self.cell = CellState()
+        self.cell_stale_after = cfg.probes.cellular.interval * 3 + cfg.probes.cellular.timeout
+        self.web = [WebTargetState(t.name, t.url, maxlen) for t in cfg.probes.web.targets]
         self.system = SystemState()
         self.bandwidth = BandwidthState()
         self.collector_ts: float = 0.0     # heartbeat: last completed probe round
@@ -524,6 +625,8 @@ class LiveState:
                 "iface": self.iface.snapshot(window_s, now),
                 "tcp": self.tcp.snapshot(window_s, now),
                 "dns": self.dns.snapshot(window_s, now),
+                "cell": self.cell.snapshot(now, self.cell_stale_after),
+                "web": [w.snapshot(window_s, now) for w in self.web],
                 "system": self.system.snapshot(),
                 "bandwidth": self.bandwidth.snapshot(now),
                 "errors": list(self.probe_errors),

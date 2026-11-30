@@ -39,7 +39,8 @@ fi
 
 # --------------------------------------------------------------------------- #
 say "apt packages"
-APT_PKGS=(python3-tk python3-venv python3-pip)
+# sshpass: reading the RUT200's signal over SSH with its password.
+APT_PKGS=(python3-tk python3-venv python3-pip sshpass)
 [[ $WITH_IPERF3 -eq 1 ]] && APT_PKGS+=(iperf3)
 sudo apt-get update -qq
 sudo apt-get install -y "${APT_PKGS[@]}"

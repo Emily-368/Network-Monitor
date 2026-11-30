@@ -136,14 +136,17 @@ class BandwidthProbe:
             return _run_speedtest(self.bcfg)
         return {"ok": False, "note": f"unknown method {method!r}"}
 
-    async def tick(self) -> None:
+    async def tick(self, on_demand: bool = False) -> None:
         if not self.enabled:
             return
-        if self.skip_first:
-            self.skip_first = False
-            log.info("bandwidth: first test deferred (run_at_start is false); "
-                     "next in %.0f min", self.interval / 60)
-            return
+        if not on_demand:
+            if not self.bcfg.scheduled:
+                return      # over a SIM, only when asked for
+            if self.skip_first:
+                self.skip_first = False
+                log.info("bandwidth: first test deferred (run_at_start is false); "
+                         "next in %.0f min", self.interval / 60)
+                return
 
         started = time.time()
         with self.state.lock:

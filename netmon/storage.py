@@ -101,6 +101,23 @@ SCHEMA = (
            target TEXT,
            detail TEXT)""",
     "CREATE INDEX IF NOT EXISTS ix_event ON event(ts)",
+    """CREATE TABLE IF NOT EXISTS cell_sample (
+           ts       REAL NOT NULL,
+           rssi     REAL,
+           rsrp     REAL,
+           rsrq     REAL,
+           sinr     REAL,
+           operator TEXT,
+           network  TEXT)""",
+    "CREATE INDEX IF NOT EXISTS ix_cell_sample ON cell_sample(ts)",
+    """CREATE TABLE IF NOT EXISTS web_sample (
+           ts     REAL NOT NULL,
+           name   TEXT,
+           ok     INTEGER,
+           ms     REAL,
+           status INTEGER,
+           error  TEXT)""",
+    "CREATE INDEX IF NOT EXISTS ix_web_sample ON web_sample(ts)",
 )
 
 BANDWIDTH_RETENTION_DAYS = 365
@@ -143,6 +160,8 @@ class Storage:
         self._tcp: list[tuple] = []
         self._bw: list[tuple] = []
         self._events: list[tuple] = []
+        self._cell: list[tuple] = []
+        self._web: list[tuple] = []
         self.enabled = True
         self.last_error: str | None = None
 
@@ -206,6 +225,14 @@ class Storage:
         with self._buf_lock:
             self._events.append((ts, kind, target, detail))
 
+    def add_cell(self, ts, rssi, rsrp, rsrq, sinr, operator, network) -> None:
+        with self._buf_lock:
+            self._cell.append((ts, rssi, rsrp, rsrq, sinr, operator, network))
+
+    def add_web(self, ts, name, ok, ms, status, error) -> None:
+        with self._buf_lock:
+            self._web.append((ts, name, int(ok), ms, status, error))
+
     @_locked
     def flush(self) -> None:
         """Commit everything buffered in one transaction."""
@@ -215,7 +242,9 @@ class Storage:
             tcp, self._tcp = self._tcp, []
             bw, self._bw = self._bw, []
             events, self._events = self._events, []
-        if self._conn is None or not any((ping, iface, tcp, bw, events)):
+            cell, self._cell = self._cell, []
+            web, self._web = self._web, []
+        if self._conn is None or not any((ping, iface, tcp, bw, events, cell, web)):
             return
         try:
             with self._conn:
@@ -235,6 +264,12 @@ class Storage:
                 if events:
                     self._conn.executemany(
                         "INSERT INTO event VALUES (?,?,?,?)", events)
+                if cell:
+                    self._conn.executemany(
+                        "INSERT INTO cell_sample VALUES (?,?,?,?,?,?,?)", cell)
+                if web:
+                    self._conn.executemany(
+                        "INSERT INTO web_sample VALUES (?,?,?,?,?,?)", web)
         except sqlite3.Error as exc:
             self.last_error = str(exc)
             log.warning("flush failed, dropping %d buffered rows: %s",
@@ -314,6 +349,9 @@ class Storage:
                                    (now - self.retention_s,))
                 self._conn.execute("DELETE FROM event WHERE ts < ?",
                                    (now - self.retention_s,))
+                for table in ("cell_sample", "web_sample"):
+                    self._conn.execute(f"DELETE FROM {table} WHERE ts < ?",
+                                       (now - self.retention_s,))
                 self._conn.execute("DELETE FROM bandwidth_sample WHERE ts < ?", (bw_cut,))
         except sqlite3.Error as exc:
             self.last_error = str(exc)

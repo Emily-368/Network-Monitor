@@ -87,6 +87,7 @@ class SystemProbe:
                     proc.kill()
                 except ProcessLookupError:
                     pass
+                await proc.wait()   # reap it, or every timeout leaves a zombie
             return None
         except (OSError, ValueError):
             return None
